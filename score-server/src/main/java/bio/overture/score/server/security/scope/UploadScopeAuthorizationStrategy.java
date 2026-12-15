@@ -48,8 +48,12 @@ public class UploadScopeAuthorizationStrategy extends AbstractScopeAuthorization
     // PCGL AuthZ
     if ("pcglauthz".equalsIgnoreCase(this.getProvider())) {
       if (authentication instanceof AuthZServiceTokenAuthentication) {
-        // Verified service token. Services have permission to upload data.
-        return true;
+        // Verified service token. Services have read-only access and cannot modify data.
+        log.info(
+            "Upload access denied for objectId {} - service={} reason=services have read-only access",
+            objectId,
+            authentication.getPrincipal());
+        return false;
       }
       if (authentication instanceof AuthZUserTokenAuthentication) {
 
