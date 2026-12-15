@@ -89,8 +89,11 @@ public class MetadataService {
   public MetadataFile getFile(@NonNull String studyId, @NonNull String id) {
     log.debug("using " + metadataUrl + " for MetaData server");
     try {
-      return restTemplate
-          .getForEntity(metadataUrl + "/studies/" + studyId + "/files/" + id, MetadataFile.class)
+      return retryTemplate
+          .execute(
+              context ->
+                  restTemplate.getForEntity(
+                      metadataUrl + "/studies/" + studyId + "/files/" + id, MetadataFile.class))
           .getBody();
     } catch (HttpClientErrorException e) {
       if (e.getStatusCode() == NOT_FOUND) {
@@ -155,10 +158,14 @@ public class MetadataService {
   }
 
   /**
-   * This custom RetryListener is added to the StorageClientAuthZConfig retryTemplate. It listens
-   * for any failures that are caused by an Unauthorized error from the rest template, when those
-   * occur we can clear the stored service token so that the retry attempt will be forced to fetch a
-   * fresh token.
+   * This custom RetryListener is added to the metadata retryTemplate. It listens for failures
+   * caused by a rejected service token, and clears the stored service token so that the retry
+   * attempt will be forced to fetch a fresh token.
+   *
+   * <p>The Metadata Service (file-manager) responds 403 Forbidden when it rejects a service token;
+   * older versions responded 401 Unauthorized. Both are treated as a rejected token. A 403 can also
+   * be a genuine permission denial, in which case the single retry with a fresh token fails the
+   * same way and the error is returned to the caller.
    */
   public class ResetUnauthorizedTokenRetryListener extends RetryListenerSupport {
 
@@ -170,9 +177,16 @@ public class MetadataService {
       if (throwable instanceof HttpClientErrorException) {
         HttpClientErrorException clientError = (HttpClientErrorException) throwable;
 
-        log.debug("errorCode:" + clientError.getStatusCode() + "Cause:" + clientError.getCause()  + " - Message:" + clientError.getMessage());
-        if (clientError.getStatusCode() == HttpStatus.UNAUTHORIZED) {
-          // Service Token failed verification by File-Transfer (Storage Service)
+        log.debug(
+            "errorCode:"
+                + clientError.getStatusCode()
+                + "Cause:"
+                + clientError.getCause()
+                + " - Message:"
+                + clientError.getMessage());
+        if (clientError.getStatusCode() == HttpStatus.UNAUTHORIZED
+            || clientError.getStatusCode() == HttpStatus.FORBIDDEN) {
+          // Service Token was rejected by the Metadata Service, most likely because it expired.
           // Clear the token so a new one will be fetched to build the retry request
           authZRestClient.clearServiceVerificationToken();
         } else {
@@ -196,6 +210,10 @@ public class MetadataService {
             .put(HttpClientErrorException.class, TRUE)
             .build();
     retryTemplate.setRetryPolicy(new SimpleRetryPolicy(maxRetries, retryableExceptions, true));
+
+    // When the listener stops retrying (e.g. 404 Not Found), rethrow the original exception instead
+    // of wrapping it in an ExhaustedRetryException, so callers can still handle the status code.
+    retryTemplate.setThrowLastExceptionOnExhausted(true);
 
     // This custom listener resets the service verification token if the request is
     // rejected as UNAUTHORIZED
