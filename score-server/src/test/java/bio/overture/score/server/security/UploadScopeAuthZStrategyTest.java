@@ -71,6 +71,15 @@ public class UploadScopeAuthZStrategyTest {
     assertFalse(strategy.authorize(user(false, List.of(OTHER_STUDY), List.of()), OBJECT_ID));
   }
 
+  @Test
+  public void unsupportedAuthenticationCannotModify() {
+    assertFalse(
+        strategy.authorize(
+            new org.springframework.security.authentication.TestingAuthenticationToken(
+                "someone", "pw"),
+            OBJECT_ID));
+  }
+
   private static AuthZUserTokenAuthentication user(
       boolean dataAdmin, List<String> editableStudies, List<String> readableStudies) {
     var claims =

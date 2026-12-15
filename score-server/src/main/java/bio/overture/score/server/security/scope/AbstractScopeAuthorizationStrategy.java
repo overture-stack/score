@@ -22,7 +22,9 @@ import static bio.overture.score.server.util.Scopes.extractGrantedScopesFromRpt;
 import bio.overture.score.server.exception.NotRetryableException;
 import bio.overture.score.server.metadata.MetadataService;
 import bio.overture.score.server.repository.auth.KeycloakAuthorizationService;
+import bio.overture.score.server.security.AccessDecision;
 import bio.overture.score.server.security.KeycloakPermission;
+import bio.overture.score.server.security.Requester;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -96,6 +98,50 @@ public abstract class AbstractScopeAuthorizationStrategy {
       log.error(msg);
       throw new NotRetryableException(new IllegalArgumentException(msg));
     }
+  }
+
+  /**
+   * Scope based check used by the upstream Keycloak and Ego providers: a system scope grants access
+   * to every object, otherwise the scope for the object's study is required. The study is only
+   * looked up when no system scope is present.
+   */
+  protected AccessDecision checkScopes(
+      @NonNull Authentication authentication, @NonNull String objectId) {
+    val grantedScopes = getGrantedScopes(authentication);
+    if (verifyOneOfSystemScope(grantedScopes)) {
+      return AccessDecision.grant("has system scope");
+    }
+    if (verifyOneOfStudyScope(grantedScopes, objectId)) {
+      return AccessDecision.grant("has study scope");
+    }
+    return AccessDecision.deny("missing study or system scope");
+  }
+
+  protected static AccessDecision unsupportedAuthentication(
+      @NonNull Authentication authentication) {
+    return AccessDecision.deny(
+        "unsupported authentication type " + authentication.getClass().getSimpleName());
+  }
+
+  /**
+   * Logs the outcome of an object access check at INFO level with the requester, object, study
+   * (when known), and reason, and returns whether access was granted.
+   */
+  protected static boolean logAccess(
+      @NonNull String accessType,
+      @NonNull String objectId,
+      String studyId,
+      @NonNull Authentication authentication,
+      @NonNull AccessDecision decision) {
+    log.info(
+        "Object {} access {} - objectId={} studyId={} {} reason={}",
+        accessType,
+        decision.isGranted() ? "granted" : "denied",
+        objectId,
+        studyId == null ? "-" : studyId,
+        Requester.describe(authentication),
+        decision.getReason());
+    return decision.isGranted();
   }
 
   private String getStudyScope(@NonNull String studyId) {

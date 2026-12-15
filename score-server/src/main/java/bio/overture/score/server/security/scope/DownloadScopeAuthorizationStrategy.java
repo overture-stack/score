@@ -21,10 +21,10 @@ import bio.overture.score.server.exception.NotRetryableException;
 import bio.overture.score.server.metadata.MetadataService;
 import bio.overture.score.server.repository.auth.KeycloakAuthorizationService;
 import bio.overture.score.server.security.Access;
+import bio.overture.score.server.security.AccessDecision;
 import bio.overture.score.server.security.authz.AuthZAuthorizationService;
 import bio.overture.score.server.security.authz.AuthZServiceTokenAuthentication;
 import bio.overture.score.server.security.authz.AuthZUserTokenAuthentication;
-import java.util.Set;
 import lombok.NonNull;
 import lombok.extern.slf4j.Slf4j;
 import lombok.val;
@@ -47,48 +47,54 @@ public class DownloadScopeAuthorizationStrategy extends AbstractScopeAuthorizati
     super(studyPrefix, studySuffix, systemScope, metadataService, provider);
   }
 
+  /**
+   * Checks whether the request may download an object. The result is logged at INFO level with the
+   * requester, object, study, and reason.
+   *
+   * <p>Open access objects can be downloaded by any authenticated request. For controlled access
+   * objects with the pcglauthz provider, access is granted to:
+   *
+   * <ul>
+   *   <li>a verified service, for every study
+   *   <li>a user who can read the object's study, per {@link
+   *       AuthZAuthorizationService#canReadStudy}
+   * </ul>
+   */
   public boolean authorize(@NonNull Authentication authentication, @NonNull String objectId) {
-
-    log.info("Checking authorization for objectId {}", objectId);
-
     val fileAccessType = fetchFileAccessType(objectId);
     val accessType = new Access(fileAccessType);
 
     if (accessType.isOpen()) {
-      log.info("File access is OPEN - granting access");
-      return true;
+      return logAccess(
+          "read", objectId, null, authentication, AccessDecision.grant("open access object"));
     }
 
     if (accessType.isControlled()) {
-      log.info("File access is CONTROLLED - checking user permissions");
+      String studyId = null;
+      AccessDecision decision;
 
       if ("pcglauthz".equalsIgnoreCase(this.getProvider())) {
-
         if (authentication instanceof AuthZServiceTokenAuthentication) {
-          // Verified service token. Services always have read access.
-          return true;
-        }
-        if (authentication instanceof AuthZUserTokenAuthentication) {
-
-          String studyId = fetchStudyId(objectId);
+          // Verified service token. Services can read data from every study.
+          decision = AccessDecision.grant("verified service");
+        } else if (authentication instanceof AuthZUserTokenAuthentication) {
+          studyId = fetchStudyId(objectId);
           if (studyId == null) {
-            log.warn("No study found for objectId {}", objectId);
-            return false;
+            decision = AccessDecision.deny("no study found for object");
+          } else {
+            val claims = ((AuthZUserTokenAuthentication) authentication).getUserClaims();
+            decision = authZAuthorizationService.canReadStudy(claims, studyId);
           }
-
-          val claims = ((AuthZUserTokenAuthentication) authentication).getUserClaims();
-          return authZAuthorizationService.canReadStudy(claims, studyId);
+        } else {
+          // Fallthrough case for if something unexpected happened and the Authentication object
+          // does not match any of the expected types. Deny access to protected resource.
+          decision = unsupportedAuthentication(authentication);
         }
-
-        // Fallthrough case for if something unexpected happened and the Authentication object does
-        // not match any of the expected types. Deny access to protected resource.
-        return false;
+      } else {
+        decision = checkScopes(authentication, objectId);
       }
 
-      Set<String> grantedScopes = getGrantedScopes(authentication);
-      log.info("Checking system-level authorization for objectId {}", objectId);
-      return verifyOneOfSystemScope(grantedScopes)
-          || verifyOneOfStudyScope(grantedScopes, objectId);
+      return logAccess("read", objectId, studyId, authentication, decision);
     } else {
       val msg =
           String.format(
